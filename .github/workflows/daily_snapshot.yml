@@ -1,0 +1,30 @@
+name: Metric daily snapshot
+
+on:
+  schedule:
+    - cron: "50 23 * * *"     # 23:50 UTC every day (a run delayed past midnight is still filed under the day that ended)
+  workflow_dispatch: {}        # manual run button
+
+permissions:
+  contents: write
+
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pandas numpy requests
+      - name: Record snapshot
+        run: python collect_daily_snapshot.py
+        # env:
+        #   METRIC_API_KEY: ${{ secrets.METRIC_API_KEY }}   # optional, only raises rate limits
+      - name: Commit data
+        run: |
+          git config user.name "metric-snapshot-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add data/*.csv
+          git diff --cached --quiet || git commit -m "Daily Metric snapshot $(date -u +%F)"
+          git push
