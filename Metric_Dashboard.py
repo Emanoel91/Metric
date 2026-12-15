@@ -57,15 +57,41 @@ CHART_TITLE_SIZE = 20
 _plotly_chart = st.plotly_chart
 
 
+# A parenthetical that is only a time window ("24h", "7d", "All time", "5m horizon" ...) stays beside the title;
+# every other parenthetical (units, notes, "bubble = TVL" ...) becomes a lighter subtitle under it.
+_WIN = r"(?:\d+\s?[mhdw]|all[- ]?time|daily|weekly|monthly)"
+_WIN_SEG = re.compile(rf"^\s*{_WIN}(?:\s*[/&·-]\s*{_WIN})*(?:\s+horizon)?\s*$", re.I)
+SUBTITLE_COLOR = "#8a949a"
+
+
+def split_title(text):
+    notes = []
+
+    def _repl(m):
+        segs = [x.strip() for x in m.group(1).split(",") if x.strip()]
+        keep = [x for x in segs if _WIN_SEG.match(x)]
+        notes.extend(x for x in segs if not _WIN_SEG.match(x))
+        return f" ({', '.join(keep)})" if keep else ""
+
+    main = re.sub(r"\s*\(([^()]*)\)", _repl, text)
+    return re.sub(r"\s{2,}", " ", main).strip(), ", ".join(notes)
+
+
 def _plotly_chart_big_title(fig, *args, **kwargs):
     # Same title position and same top margin on every chart, so side-by-side charts line up:
     # titles start at the same x/y and the plot areas share the same top edge.
-    fig.update_layout(
-        title=dict(x=0, xref="container", xanchor="left", y=1, yref="container", yanchor="top",
-                   pad=dict(l=8, t=18)),
-        title_font=dict(size=CHART_TITLE_SIZE),
-        margin=dict(t=100),
-    )
+    title = dict(x=0, xref="container", xanchor="left", y=1, yref="container", yanchor="top", pad=dict(l=8, t=18))
+    raw = fig.layout.title.text if fig.layout.title is not None else None
+    if raw:
+        main, note = split_title(raw)
+        title["text"] = main
+        if note:
+            title["subtitle"] = dict(text=note, font=dict(size=13, color=SUBTITLE_COLOR))
+    fig.update_layout(title=title, title_font=dict(size=CHART_TITLE_SIZE), margin=dict(t=120))
+    # Legends (labels) sit at the top, centred above the plot. Pies keep their own list-style legend.
+    if not any(getattr(tr, "type", None) == "pie" for tr in fig.data):
+        fig.update_layout(legend=dict(orientation="h", x=0.5, xanchor="center", y=1.0, yanchor="bottom",
+                                      title=dict(text="")))
     # Let pie charts grow their margins so outside labels are never cut off.
     fig.update_traces(automargin=True, selector=dict(type="pie"))
     return _plotly_chart(fig, *args, **kwargs)
@@ -83,7 +109,7 @@ PALETTE = [THEME, "#2f6fb0", "#f2a65a", "#54a24b", "#b07aa1", "#ff9da6", "#edc94
            "#4aa9a0", "#9d9d9d", "#9c755f", "#7f8fe0", "#d4756b"]
 THEME_SCALE = [[0.0, "#d9f6fc"], [0.5, THEME], [1.0, "#0e6f8a"]]
 GREEN, RED = "#54a24b", "#e45756"
-TIER_COLORS = {"green": GREEN, "yellow": "#edc948", "red": RED, "unclassified": "#b8b8b8"}
+TIER_COLORS = {"green": GREEN, "yellow": "#edc948", "red": RED, "unclassified": "#b8b8b8", "black": "#333333"}
 STATUS_COLORS = {"healthy": GREEN, "feed_down": RED, "pool_refused": "#f58518", "pool_paused": "#edc948",
                  "unknown": "#b8b8b8"}
 
@@ -136,6 +162,17 @@ def exploded_pie(s, title, color_map=None, height=430, pull=0.08, unit="Volume")
     )
     return fig
 
+
+TIER_HELP = (
+    "A pool's tier describes its safeguards and permissions for public LPs - not its profitability or execution risk. "
+    "No tier guarantees safety.\n\n"
+    "🟢 **Green (Best Practices):** anchored pricing, a Metric-verified curator and an immutable StopLoss.\n\n"
+    "🟡 **Yellow (Neutral):** passes the baseline checks but is one step short of green - either anchored pricing with an "
+    "unverified curator, or any price provider with a verified curator.\n\n"
+    "🔴 **Red (High Risk):** any other configuration, or a failed baseline check. In a red pool a single transaction "
+    "may be able to drain it.\n\n"
+    "**Unclassified:** not classified yet (for example, just created) or Metric could not verify the inputs."
+)
 
 # ─────────────────────────────── Helpers ──────────────────────────────
 def show(fig):
@@ -207,12 +244,19 @@ def signed_bar(d, x, y, title, fmt, height=430, orientation="h", xtitle=None):
     show(fig)
 
 
-def stacked_over_time(d, key, title, value="volume", normalized=False, order=None, ytitle="USD", height=430):
-    """Daily stacked bar chart (absolute or 100% normalized) from the recorded daily snapshots."""
-    g = d.groupby(["day", key], as_index=False)[value].sum()
+def stacked_over_time(d, key, title, value="volume", normalized=False, order=None, ytitle="USD", height=430, kind="bar"):
+    """Daily stacked chart (bars or stacked areas; absolute or 100% normalized) from the recorded daily snapshots."""
+    g = d.groupby(["day", key], as_index=False)[value].sum().sort_values("day")
     orders = {"day": sorted(g["day"].unique())}
     if order:
         orders[key] = order
+    if kind == "area":
+        fig = px.area(g, x="day", y=value, color=key, title=title, color_discrete_sequence=PALETTE, category_orders=orders)
+        fig.update_traces(mode="lines+markers")     # markers keep a single recorded day visible
+        fig.update_layout(height=height, xaxis_title=None, xaxis_type="category", yaxis_title=ytitle,
+                          legend=dict(orientation="h", y=-0.2, title=None))
+        show(fig)
+        return
     fig = px.bar(g, x="day", y=value, color=key, title=title, color_discrete_sequence=PALETTE, category_orders=orders)
     fig.update_layout(barmode="stack", height=height, xaxis_title=None, xaxis_type="category",
                       legend=dict(orientation="h", y=-0.2, title=None))
@@ -220,6 +264,21 @@ def stacked_over_time(d, key, title, value="volume", normalized=False, order=Non
         fig.update_layout(barnorm="percent", yaxis_title="Share of daily total (%)", yaxis_ticksuffix="%")
     else:
         fig.update_layout(yaxis_title=ytitle)
+    show(fig)
+
+
+CUM_COLOR = "#16a34a"   # vivid green for cumulative lines
+
+
+def bar_with_cumulative(d, col, title, bar_name, line_name, ytitle, y2title):
+    """Daily bars (left axis) plus a bold green cumulative line (right axis)."""
+    d = d.sort_values("day")
+    fig = go.Figure()
+    fig.add_trace(go.Bar(x=d["day"], y=d[col], name=bar_name, marker=dict(color=THEME, line=dict(color=THEME_EDGE, width=0.8))))
+    fig.add_trace(go.Scatter(x=d["day"], y=d[col].cumsum(), name=line_name, mode="lines+markers", yaxis="y2",
+                             line=dict(color=CUM_COLOR, width=3), marker=dict(size=7, color=CUM_COLOR)))
+    fig.update_layout(title=title, height=430, xaxis=dict(type="category", title=None), yaxis=dict(title=ytitle),
+                      yaxis2=dict(title=y2title, overlaying="y", side="right", showgrid=False))
     show(fig)
 
 
@@ -296,13 +355,13 @@ st.markdown(
         <img src="{LOGO_URL}" alt="Metric logo">
         <h1>Metric — Pools Analytics Dashboard</h1>
     </div>
+    <div style="display:flex; align-items:center; gap:10px; margin:2px 0 14px 2px; font-size:16px;">
+        <img src="https://pbs.twimg.com/profile_images/2060406047391559681/sA9zPNKM_400x400.jpg" style="width:25px; height:25px; border-radius:50%;">
+        <span>Built by: <a href="https://x.com/0xeman_raz" target="_blank">Eman Raz</a></span>
+    </div>
     """,
     unsafe_allow_html=True,
 )
-
-_gen = p_all["a_generated_ts"].max()
-if pd.notna(_gen):
-    st.caption(f"last_updated: {pd.to_datetime(_gen, unit='s').strftime('%Y-%m-%d %H:%M')} UTC")
 
 ABOUT_COLOR = THEME
 st.markdown(
@@ -336,7 +395,7 @@ fc1, fc2, fc3 = st.columns([2, 2, 1])
 chain_opts = sorted(p_all["chain"].dropna().unique().tolist())
 sel_chains = fc1.multiselect("Chains", chain_opts, default=chain_opts)
 tier_opts = [t for t in ("green", "yellow", "red", "unclassified") if t in set(p_all["tier"])]
-sel_tiers = fc2.multiselect("Pool tier", tier_opts, default=tier_opts)
+sel_tiers = fc2.multiselect("Pool tier", tier_opts, default=tier_opts, help=TIER_HELP)
 min_tvl = fc3.number_input("Min TVL (USD)", min_value=0.0, value=10.0, step=10.0,
                            help="The API hides pools below $10 TVL by default. Set 0 to include every pool.")
 
@@ -375,7 +434,8 @@ n_recorded_days = hist["date"].nunique() if not hist.empty else 0
 n_days = hist_all["day"].nunique()
 
 daily = (hist_all.groupby("day").agg(tvl=("tvl", "sum"), volume=("vol_24h", "sum"), fees=("fees_24h", "sum"),
-                                     swaps=("swaps_24h", "sum")).reset_index().sort_values("day"))
+                                     swaps=("swaps_24h", "sum"), vol_7d=("vol_7d", "sum"), vol_30d=("vol_30d", "sum"))
+         .reset_index().sort_values("day"))
 
 quotes_hist = load_history(QUOTES_URL, str(QUOTES_PATH), tuple(mc.QUOTE_COLS))
 
@@ -386,6 +446,23 @@ def prev_change(col):
         return None
     cur, prev = daily[col].iloc[-1], daily[col].iloc[-2]
     return (cur / prev - 1) * 100 if prev and prev > 0 else None
+
+
+def lookback_change(col, days):
+    """% change of a rolling-window total vs the snapshot `days` days earlier. With less history it falls back
+    to the oldest recorded day and says so in the label. Returns (None, None) until two days exist."""
+    d = daily[["day", col]].copy()
+    d["date"] = pd.to_datetime(d["day"])
+    d = d.dropna().sort_values("date")
+    if len(d) < 2:
+        return None, None
+    last = d.iloc[-1]
+    older = d[d["date"] <= last["date"] - pd.Timedelta(days=days)]
+    base = older.iloc[-1] if not older.empty else d.iloc[0]
+    gap = int((last["date"] - base["date"]).days)
+    if gap < 1 or not base[col] > 0:
+        return None, None
+    return (last[col] / base[col] - 1) * 100, f"{gap}d ago"
 
 
 # ─────────────────────────────── Aggregates ───────────────────────────
@@ -441,6 +518,21 @@ def change_sub(chg, label: str):
     return f"{arrow} {chg:+.2f}% vs {label}", color
 
 
+def section_header(title: str):
+    """Full-width heading card with the same colour pattern as the KPI cards."""
+    safe_title = title.replace("&", "&amp;")
+    st.markdown(
+        f"""
+<div style="background:linear-gradient(180deg,#f2fcfe 0%,#c4eefa 100%); border:1.5px solid {CARD_COLOR};
+            border-left:6px solid {CARD_COLOR}; border-radius:14px; padding:16px 22px; margin:10px 0 16px 0;
+            box-shadow:0 2px 8px rgba(132,224,247,0.40); width:100%; box-sizing:border-box;">
+  <div style="font-size:26px; font-weight:800; color:#1a1a1a; line-height:1.3;">{safe_title}</div>
+</div>
+""",
+        unsafe_allow_html=True,
+    )
+
+
 PREV = "previous recorded day"
 # Row 1 — TVL / Volume / Fees / Swaps
 r1 = st.columns(4)
@@ -454,8 +546,12 @@ kpi_card(r1[3], "Swaps (24h)", fmt_num(swaps24), f"{active_pools:,} pools with v
 
 # Row 2 — Volume windows / turnover
 r2 = st.columns(4)
-kpi_card(r2[0], "Volume (7d)", fmt_usd(vol7), "Reported by the API")
-kpi_card(r2[1], "Volume (30d)", fmt_usd(vol30), "Reported by the API")
+_c7, _l7 = lookback_change("vol_7d", 7)
+txt, clr = change_sub(_c7, _l7 or "7d ago")
+kpi_card(r2[0], "Volume (7d)", fmt_usd(vol7), txt, clr)
+_c30, _l30 = lookback_change("vol_30d", 30)
+txt, clr = change_sub(_c30, _l30 or "30d ago")
+kpi_card(r2[1], "Volume (30d)", fmt_usd(vol30), txt, clr)
 kpi_card(r2[2], "All-Time Volume", fmt_usd(vol_all), "Since each pool's launch")
 kpi_card(r2[3], "Capital Turnover (24h)", f"{turnover:.2f}x" if pd.notna(turnover) else "—", "24h volume ÷ TVL")
 
@@ -488,7 +584,7 @@ if n_days < 2:
 st.divider()
 
 # ════════════════════════════ Overview ═══════════════════════════════
-st.header("Market Overview")
+section_header("Market Overview")
 c1, c2 = st.columns([3, 2])
 with c1:
     hbar_top(p, "tvl", "label", "Top Pools by TVL")
@@ -507,7 +603,7 @@ with c2:
                       normalized=True, order=chain_order)
 c1, c2 = st.columns(2)
 with c1:
-    stacked_over_time(hist_all, "chain", "TVL by Chain Over Time", value="tvl", order=chain_order)
+    stacked_over_time(hist_all, "chain", "TVL by Chain Over Time", value="tvl", order=chain_order, kind="area")
 with c2:
     stacked_over_time(hist_all, "chain", "Fees by Chain Over Time", value="fees_24h", order=chain_order)
 
@@ -536,17 +632,9 @@ with c2:
 
 c1, c2 = st.columns(2)
 with c1:
-    fig = px.bar(daily, x="day", y="swaps", color_discrete_sequence=[THEME], title="Daily Swaps Over Time",
-                 category_orders={"day": sorted(daily["day"].unique())})
-    fig.update_traces(marker_line_color=THEME_EDGE, marker_line_width=0.8)
-    fig.update_layout(height=430, xaxis_title=None, xaxis_type="category", yaxis_title="Swaps")
-    show(fig)
+    bar_with_cumulative(daily, "swaps", "Daily Swaps Over Time", "Swaps", "Total Swaps", "Swaps (daily)", "Total Swaps (cumulative)")
 with c2:
-    fig = px.bar(daily, x="day", y="fees", color_discrete_sequence=[THEME], title="Total Daily Fees Over Time",
-                 category_orders={"day": sorted(daily["day"].unique())})
-    fig.update_traces(marker_line_color=THEME_EDGE, marker_line_width=0.8)
-    fig.update_layout(height=430, xaxis_title=None, xaxis_type="category", yaxis_title="Fees (USD)")
-    show(fig)
+    bar_with_cumulative(daily, "fees", "Total Daily Fees Over Time", "Fees", "Total Fees", "Fees (USD, daily)", "Total Fees (USD, cumulative)")
 
 WINDOW_COLS = {"24h": "vol_24h", "7d": "vol_7d", "30d": "vol_30d", "All time": "vol_all"}
 win = st.radio("Volume window", list(WINDOW_COLS), horizontal=True)
@@ -576,14 +664,31 @@ with c2:
         fig.update_layout(height=450, coloraxis_showscale=False)
         show(fig)
 
+CHAIN_LOGOS = {
+    "ethereum": "https://images.cryptorank.io/coins/150x150.ethereum1765201517428.png",
+    "bsc": "https://images.cryptorank.io/coins/150x150.bnb1732530324407.png",
+    "robinhood": "https://images.cryptorank.io/coins/150x150.robinhood_chain1771327492835.png",
+}
+
+
+def chain_logo(name):
+    n = str(name).lower()
+    for key, url in CHAIN_LOGOS.items():
+        if key in n:
+            return url
+    return "https://images.cryptorank.io/coins/150x150.bnb1732530324407.png" if "bnb" in n else None
+
+
 st.subheader("Chain Summary")
 st.dataframe(
-    chain_agg.assign(share=chain_agg["tvl"] / tvl_total * 100).rename(columns={
-        "chain": "Chain", "pools": "Pools", "tvl": "TVL (USD)", "volume": "Volume 24h (USD)", "vol_7d": "Volume 7d (USD)",
+    chain_agg.assign(share=chain_agg["tvl"] / tvl_total * 100, logo=chain_agg["chain"].map(chain_logo))[
+        ["logo", "chain", "pools", "tvl", "volume", "vol_7d", "vol_30d", "vol_all", "fees", "swaps", "share"]].rename(columns={
+        "logo": "Logo", "chain": "Chain", "pools": "Pools", "tvl": "TVL (USD)", "volume": "Volume 24h (USD)", "vol_7d": "Volume 7d (USD)",
         "vol_30d": "Volume 30d (USD)", "vol_all": "All-Time Volume (USD)", "fees": "Fees 24h (USD)", "swaps": "Swaps 24h",
         "share": "TVL Share %"}),
     use_container_width=True, hide_index=True,
     column_config={
+        "Logo": st.column_config.ImageColumn("Logo", width="small"),
         "TVL (USD)": st.column_config.NumberColumn(format="$%.0f"), "Volume 24h (USD)": st.column_config.NumberColumn(format="$%.0f"),
         "Volume 7d (USD)": st.column_config.NumberColumn(format="$%.0f"), "Volume 30d (USD)": st.column_config.NumberColumn(format="$%.0f"),
         "All-Time Volume (USD)": st.column_config.NumberColumn(format="$%.0f"), "Fees 24h (USD)": st.column_config.NumberColumn(format="$%.2f"),
@@ -595,7 +700,7 @@ st.dataframe(
 st.divider()
 
 # ═════════════════════════════ Pairs ═════════════════════════════════
-st.header("Pair Analysis")
+section_header("Pair Analysis")
 pair_agg = (p.groupby("pair").agg(pools=("pool", "count"), chains=("chain", "nunique"), tvl=("tvl", "sum"),
                                   vol_24h=("vol_24h", "sum"), vol_7d=("vol_7d", "sum"), vol_30d=("vol_30d", "sum"),
                                   vol_all=("vol_all", "sum"), fees_24h=("fees_24h", "sum"), swaps_24h=("swaps_24h", "sum"))
@@ -622,7 +727,7 @@ with c2:
 hp2, porder2 = group_top(hist_all, "pair", "tvl")
 c1, c2 = st.columns(2)
 with c1:
-    stacked_over_time(hp2, "pair_grp", "TVL by Pair Over Time", value="tvl", order=porder2)
+    stacked_over_time(hp2, "pair_grp", "TVL by Pair Over Time", value="tvl", order=porder2, kind="area")
 with c2:
     stacked_over_time(hp2, "pair_grp", "Normalized TVL by Pair Over Time", value="tvl", normalized=True, order=porder2)
 
@@ -654,7 +759,7 @@ st.dataframe(
 st.divider()
 
 # ═════════════════════════ Tokens & Flows ════════════════════════════
-st.header("Token Liquidity & Flows")
+section_header("Token Liquidity & Flows")
 
 
 def _side(i):
@@ -682,13 +787,13 @@ with c2:
 c1, c2 = st.columns(2)
 with c1:
     nd = tok_agg.reindex(tok_agg["net"].abs().sort_values(ascending=False).index).head(TOP_N)
-    signed_bar(nd, "net", "token", "Net Token Flow into Pools (24h, USD)", lambda v: fmt_usd(v), xtitle="Net flow (USD)")
+    signed_bar(nd, "net", "token", "Net Token Flow into Pools (24h)", lambda v: fmt_usd(v), xtitle="Net flow (USD)")
 with c2:
     d = tok_agg.assign(total=tok_agg["inflow"].fillna(0) + tok_agg["outflow"].fillna(0)).nlargest(10, "total")
     d = d.melt(id_vars="token", value_vars=["inflow", "outflow"], var_name="side", value_name="usd")
     d["side"] = d["side"].map({"inflow": "Inflow", "outflow": "Outflow"})
     fig = px.bar(d, x="token", y="usd", color="side", barmode="group", color_discrete_map={"Inflow": GREEN, "Outflow": RED},
-                 title="Token Inflow vs Outflow (24h, USD)")
+                 title="Token Inflow vs Outflow (24h)")
     fig.update_layout(height=430, xaxis_title=None, yaxis_title="USD", legend=dict(orientation="h", y=1.12, title=None))
     show(fig)
 st.caption("Inflow = value of the token paid into pools by swaps and deposits; outflow = value paid out. "
@@ -732,7 +837,7 @@ st.dataframe(
 st.divider()
 
 # ═══════════════════════ Pool Creation & Lifecycle ═══════════════════
-st.header("Pool Creation & Lifecycle")
+section_header("Pool Creation & Lifecycle")
 cr = p_chain.dropna(subset=["created_date"]).copy()
 if not cr.empty:
     cr["week"] = cr["created_date"].dt.to_period("W").dt.start_time
@@ -781,7 +886,7 @@ if not cr.empty:
 st.divider()
 
 # ═══════════════════════ LP Yield & Markout ══════════════════════════
-st.header("LP Yield & Markout")
+section_header("LP Yield & Markout")
 c1, c2 = st.columns(2)
 with c1:
     d = p[(p["tvl"] > 0) & p["apr_7d_pct"].notna()]
@@ -830,10 +935,10 @@ mk = f"mk_{mk_win}_{mk_hor}_"
 c1, c2 = st.columns(2)
 with c1:
     signed_bar(p.assign(v=p[mk + "apr_bps"] / 100).nlargest(TOP_N, "tvl"), "v", "label",
-               f"Markout APR by Pool ({mk_win}, {mk_hor} horizon, %)", lambda v: f"{v:+.1f}%", height=480, xtitle="Markout APR (%)")
+               f"Markout APR by Pool ({mk_win}, {mk_hor} horizon)", lambda v: f"{v:+.1f}%", height=480, xtitle="Markout APR (%)")
 with c2:
     signed_bar(p.nlargest(TOP_N, "tvl"), mk + "usd", "label",
-               f"Markout P&L by Pool ({mk_win}, {mk_hor} horizon, USD)", lambda v: fmt_usd(v), height=480, xtitle="Markout (USD)")
+               f"Markout P&L by Pool ({mk_win}, {mk_hor} horizon)", lambda v: fmt_usd(v), height=480, xtitle="Markout (USD)")
 
 c1, c2 = st.columns(2)
 with c1:
@@ -848,7 +953,7 @@ with c2:
     hm = pd.DataFrame({f"{w} · {h}": top.set_index("label")[f"mk_{w}_{h}_apr_bps"] / 100 for w in mc.WINDOWS for h in mc.HORIZONS})
     if hm.notna().any().any():
         fig = px.imshow(hm, aspect="auto", color_continuous_scale="RdYlGn", color_continuous_midpoint=0,
-                        labels=dict(color="Markout APR %"), title="Markout APR Heatmap — Top Pools × Window · Horizon (%)")
+                        labels=dict(color="Markout APR %"), title="Markout APR Heatmap — Top Pools × Window · Horizon")
         fig.update_layout(height=430)
         show(fig)
 
@@ -887,7 +992,7 @@ st.caption("Markout compares each fill with the market price a short time later 
 st.divider()
 
 # ═══════════════════════ Fees & Curators ═════════════════════════════
-st.header("Fees & Curators")
+section_header("Fees & Curators")
 c1, c2 = st.columns(2)
 with c1:
     d = p[(p["tvl"] > 0)].assign(curator_status=lambda x: np.where(x["verified_admin"], "Verified", "Unverified"))
@@ -946,7 +1051,28 @@ st.dataframe(
 st.divider()
 
 # ═════════════════════ Risk, Safeguards & Pool Quality ═══════════════
-st.header("Risk, Safeguards & Pool Quality")
+section_header("Risk, Safeguards & Pool Quality")
+st.markdown(
+    f"""
+    <div style="background:linear-gradient(180deg,#f2fcfe 0%,#d3f3fb 100%); border:1.5px solid {THEME};
+                border-left:6px solid {THEME}; border-radius:12px; padding:14px 18px; margin:0 0 14px 0;
+                color:#1a1a1a; font-size:15px; line-height:1.7;">
+        Every Metric pool gets a colour <b>tier</b> that describes its <b>safeguards and permissions for public LPs</b> —
+        not its profitability or execution risk, and no tier guarantees safety.<br>
+        🟢 <b>Green (Best Practices):</b> anchored pricing (an oracle limits the curator's quotes), a Metric-verified curator and an
+        immutable StopLoss.<br>
+        🟡 <b>Yellow (Neutral):</b> passes the baseline checks but one step short of green — anchored pricing with an unverified
+        curator, or any price provider with a verified curator.<br>
+        🔴 <b>Red (High Risk):</b> any other configuration or a failed baseline check; in a red pool a single transaction may be able
+        to drain it.<br>
+        ⚪ <b>Unclassified:</b> not classified yet (e.g. just created) or Metric could not verify the inputs.<br>
+        <span style="color:#555;">Baseline checks: an immutable price provider, bins no wider than 1%, an initialized StopLoss
+        (drawdown ≤ 15%, daily decay ≤ 15%) that can never be changed, and no extension that can block withdrawals. The
+        reason codes below show why a pool is not green.</span>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
 c1, c2 = st.columns(2)
 with c1:
     t = p["tier"].value_counts()
@@ -1034,7 +1160,7 @@ with c2:
     d = p[p["has_price_velocity"]]
     if not d.empty:
         fig = px.histogram(d, x="pv_max_change_pct_block", nbins=20, color_discrete_sequence=[THEME],
-                           title="Price-Velocity Guard — Max Price Change per Block (%)")
+                           title="Price-Velocity Guard — Max Price Change per Block")
         fig.update_traces(marker_line_color=THEME_EDGE, marker_line_width=0.8)
         fig.update_layout(height=430, xaxis_title="Max change per block (%)", yaxis_title="Pools")
         show(fig)
@@ -1049,7 +1175,7 @@ with c1:
     if not d.empty:
         d["side"] = d["side"].map({"p_base_max_staleness": "Base feed", "p_quote_max_staleness": "Quote feed"})
         fig = px.histogram(d, x="secs", color="side", barmode="overlay", nbins=20, color_discrete_sequence=[THEME, "#2f6fb0"],
-                           title="Anchored Providers — Max Feed Staleness (seconds)")
+                           title="Anchored Providers — Max Feed Staleness")
         fig.update_layout(height=430, xaxis_title="Seconds", yaxis_title="Pools", legend=dict(orientation="h", y=1.1, title=None))
         show(fig)
     else:
@@ -1059,7 +1185,7 @@ with c2:
     never = int(p["cooldown_never"].sum())
     if not d.empty:
         fig = px.histogram(d, x="cd", nbins=20, color_discrete_sequence=[THEME],
-                           title=f"Price-Provider Change Cooldown (seconds) — {never} pool(s) can never change")
+                           title=f"Price-Provider Change Cooldown ({never} pools can never change)")
         fig.update_traces(marker_line_color=THEME_EDGE, marker_line_width=0.8)
         fig.update_layout(height=430, xaxis_title="Cooldown (seconds)", yaxis_title="Pools")
         show(fig)
@@ -1082,7 +1208,7 @@ else:
 st.divider()
 
 # ═══════════════════════ Liquidity & Depth ═══════════════════════════
-st.header("Liquidity, Order Book Depth & Routing")
+section_header("Liquidity, Order Book Depth & Routing")
 quotes = load_quotes(p_all[["chain_id", "pool", "pair", "label", "tvl", "dec0", "dec1", "price0", "price1"]])
 
 
@@ -1137,7 +1263,7 @@ if not q.empty:
             m["usd"] = m["usd"].fillna(0)
             fig = px.bar(m, x="usd", y="label", color="side", barmode="group", orientation="h",
                          color_discrete_map={"Bids": GREEN, "Asks": RED}, category_orders={"label": order},
-                         title=f"Order Book Depth within ±{band * 100:g}% (USD)")
+                         title=f"Order Book Depth within ±{band * 100:g}%")
             fig.update_layout(height=520, yaxis_title=None, xaxis_title="Depth (USD)", legend=dict(orientation="h", y=1.1, title=None))
             show(fig)
         else:
@@ -1316,7 +1442,7 @@ else:
 st.divider()
 
 # ═════════════════════════ Pool Explorer ═════════════════════════════
-st.header("Pool Explorer")
+section_header("Pool Explorer")
 labels = p.sort_values("tvl", ascending=False)["label"].tolist()
 choice = st.selectbox("Select a pool", labels, key="explorer_pool")
 r = p[p["label"] == choice].iloc[0]
@@ -1426,7 +1552,7 @@ def render_metric_glossary():
         - **LP APR (24h / 7d):** Annualised fee return for liquidity providers (`aprBps`, shown in %). The dashboard's headline APR is TVL-weighted.
         - **Trading P&L APR (7d):** Annualised result of LP trading (spread captured minus adverse selection), `tradingPnlAprBps7d`.
         - **Markout:** Compares each fill with the market price 1m / 5m / 30m later. Positive = LPs kept their edge. **Markout APR** is annualised on liquidity that actually traded and can be very large; read it with **Traded-Liquidity Share** and **Priced Volume Share**.
-        - **Tier (green / yellow / red):** Metric's pool classification. **Reason codes** explain why a pool is not green.
+        - **Tier (green / yellow / red):** Metric's classification of a pool's safeguards and permissions for public LPs (not of its profitability). Green = anchored pricing + verified curator + immutable StopLoss; yellow = passes the baseline checks but one step short of green; red = any other configuration or a failed baseline check. **Reason codes** explain why a pool is not green.
         - **Price Provider:** The component that quotes a pool's price. Status: `healthy`, `feed_down`, `pool_refused`, `pool_paused`, `unknown`. **Anchored** providers follow external feeds; **regular** ones do not. **Locked pricing** means the provider cannot be swapped.
         - **Cooldown:** Time a pool must wait before its price provider can change; "never" means it cannot change.
         - **Curator (admin):** The account managing a pool and its curator fees. **Verified** curators are vetted by Metric.
@@ -1461,17 +1587,6 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-st.markdown(
-    """
-    <div style="margin-top: 20px; margin-bottom: 20px; font-size: 16px;">
-        <div style="display: flex; align-items: center; gap: 10px;">
-            <img src="https://pbs.twimg.com/profile_images/2060406047391559681/sA9zPNKM_400x400.jpg" style="width:25px; height:25px; border-radius: 50%;">
-            <span>Built by: <a href="https://x.com/0xeman_raz" target="_blank">Eman Raz</a></span>
-        </div>
-    </div>
-    """,
-    unsafe_allow_html=True
-)
 st.markdown("")
 st.markdown(
     f"""
@@ -1493,3 +1608,7 @@ st.markdown(
     """,
     unsafe_allow_html=True
 )
+
+_gen = p_all["a_generated_ts"].max()
+if pd.notna(_gen):
+    st.caption(f"last_updated: {pd.to_datetime(_gen, unit='s').strftime('%Y-%m-%d %H:%M')} UTC")
