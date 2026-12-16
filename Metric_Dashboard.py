@@ -30,7 +30,7 @@ HISTORY_URL = os.environ.get("METRIC_HISTORY_URL", "")
 QUOTES_URL = os.environ.get("METRIC_QUOTES_HISTORY_URL", "")
 
 st.set_page_config(
-    page_title="Metric Pools Analytics Dashboard",
+    page_title="Metric - Analytics Dashboard",
     page_icon=LOGO_URL,
     layout="wide",
     initial_sidebar_state="collapsed",
@@ -353,7 +353,7 @@ st.markdown(
     f"""
     <div class="app-header">
         <img src="{LOGO_URL}" alt="Metric logo">
-        <h1>Metric — Pools Analytics Dashboard</h1>
+        <h1>Metric — Analytics Dashboard</h1>
     </div>
     <div style="display:flex; align-items:center; gap:10px; margin:2px 0 14px 2px; font-size:16px;">
         <img src="https://pbs.twimg.com/profile_images/2060406047391559681/sA9zPNKM_400x400.jpg" style="width:25px; height:25px; border-radius:50%;">
