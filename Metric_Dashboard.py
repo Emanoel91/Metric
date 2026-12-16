@@ -30,7 +30,7 @@ HISTORY_URL = os.environ.get("METRIC_HISTORY_URL", "")
 QUOTES_URL = os.environ.get("METRIC_QUOTES_HISTORY_URL", "")
 
 st.set_page_config(
-    page_title="Metric Onchain Analytics Dashboard",
+    page_title="Metric                     ",
     page_icon=LOGO_URL,
     layout="wide",
     initial_sidebar_state="collapsed",
