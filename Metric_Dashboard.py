@@ -3,7 +3,6 @@ import os
 import re
 from decimal import Decimal
 from pathlib import Path
-
 import numpy as np
 import pandas as pd
 import plotly.express as px
@@ -30,7 +29,7 @@ HISTORY_URL = os.environ.get("METRIC_HISTORY_URL", "")
 QUOTES_URL = os.environ.get("METRIC_QUOTES_HISTORY_URL", "")
 
 st.set_page_config(
-    page_title="Metric                     ",
+    page_title="Metric Onchain Analytics Dashboard",
     page_icon=LOGO_URL,
     layout="wide",
     initial_sidebar_state="collapsed",
