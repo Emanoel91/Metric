@@ -250,7 +250,7 @@ def signed_bar(d, x, y, title, fmt, height=430, orientation="h", xtitle=None):
     show(fig)
 
 
-def stacked_over_time(d, key, title, value="volume", normalized=False, order=None, ytitle="USD", height=430, kind="bar"):
+def stacked_over_time(d, key, title, value="volume", normalized=False, order=None, ytitle="USD", height=430, kind="bar", markers=True):
     """Daily stacked chart (bars or stacked areas; absolute or 100% normalized) from the recorded daily snapshots."""
     g = d.groupby(["day", key], as_index=False)[value].sum().sort_values("day")
     orders = {"day": sorted(g["day"].unique())}
@@ -258,7 +258,7 @@ def stacked_over_time(d, key, title, value="volume", normalized=False, order=Non
         orders[key] = order
     if kind == "area":
         fig = px.area(g, x="day", y=value, color=key, title=title, color_discrete_sequence=PALETTE, category_orders=orders)
-        fig.update_traces(mode="lines+markers")     # markers keep a single recorded day visible
+        fig.update_traces(mode="lines+markers" if markers else "lines")     # markers keep a single recorded day visible
         fig.update_layout(height=height, xaxis_title=None, xaxis_type="category", yaxis_title=ytitle,
                           legend=dict(orientation="h", y=-0.2, title=None))
         show(fig)
@@ -281,8 +281,8 @@ def bar_with_cumulative(d, col, title, bar_name, line_name, ytitle, y2title):
     d = d.sort_values("day")
     fig = go.Figure()
     fig.add_trace(go.Bar(x=d["day"], y=d[col], name=bar_name, marker=dict(color=THEME, line=dict(color=THEME_EDGE, width=0.8))))
-    fig.add_trace(go.Scatter(x=d["day"], y=d[col].cumsum(), name=line_name, mode="lines+markers", yaxis="y2",
-                             line=dict(color=CUM_COLOR, width=3), marker=dict(size=7, color=CUM_COLOR)))
+    fig.add_trace(go.Scatter(x=d["day"], y=d[col].cumsum(), name=line_name, mode="lines", yaxis="y2",
+                             line=dict(color=CUM_COLOR, width=3)))
     fig.update_layout(title=title, height=430, xaxis=dict(type="category", title=None), yaxis=dict(title=ytitle),
                       yaxis2=dict(title=y2title, overlaying="y", side="right", showgrid=False))
     show(fig)
@@ -659,10 +659,10 @@ else:
                             "Swaps (daily)", "Total Swaps (cumulative)")
     with c2:
         fig = go.Figure()
-        fig.add_trace(go.Scatter(x=api_daily["day"], y=api_daily["markout"], name="Markout", mode="lines+markers",
-                                 line=dict(color=THEME_EDGE, width=2.5), marker=dict(size=5)))
-        fig.add_trace(go.Scatter(x=api_daily["day"], y=api_daily["pnl"], name="Trading P&L", mode="lines+markers",
-                                 line=dict(color=PALETTE[2], width=2.5), marker=dict(size=5)))
+        fig.add_trace(go.Scatter(x=api_daily["day"], y=api_daily["markout"], name="Markout", mode="lines",
+                                 line=dict(color=THEME_EDGE, width=2.5)))
+        fig.add_trace(go.Scatter(x=api_daily["day"], y=api_daily["pnl"], name="Trading P&L", mode="lines",
+                                 line=dict(color=PALETTE[2], width=2.5)))
         fig.update_layout(title="Markout and Trading P&L Over Time", height=430,
                           xaxis=dict(type="category", title=None), yaxis=dict(title="USD (markout at 5m horizon)"))
         show(fig)
@@ -687,7 +687,7 @@ if api_ok:
                           normalized=True, order=api_order)
     c1, c2 = st.columns(2)
     with c1:
-        stacked_over_time(api_sel, "chain", "TVL by Chain Over Time", value="tvl", order=api_order, kind="area")
+        stacked_over_time(api_sel, "chain", "TVL by Chain Over Time", value="tvl", order=api_order, kind="area", markers=False)
     with c2:
         stacked_over_time(api_sel, "chain", "Swaps by Chain Over Time", value="swaps", order=api_order, ytitle="Swaps")
 else:
