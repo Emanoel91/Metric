@@ -5,6 +5,7 @@ from decimal import Decimal
 from pathlib import Path
 import numpy as np
 import pandas as pd
+import requests
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
@@ -18,6 +19,12 @@ METRIC_X = "https://x.com/metricxyz"
 TOP_N = 15
 TOP_GROUPS = 6          # pairs / tokens / curators shown individually in the over-time charts
 QUOTE_TOP_PER_CHAIN = 100
+
+# Daily series per chain (TVL, volume, swaps, trading P&L, markout) straight from the Metric public API.
+SERIES_URL = "https://api.metric.xyz/public/v1/stats/series"
+SERIES_PARAMS = {"period": "all", "horizon": "5m"}
+# Used only when a chain id from the API has no pool in the pools table (so no name is known yet).
+FALLBACK_CHAIN_NAMES = {"1": "Ethereum", "56": "BNB Chain", "4663": "Robinhood Chain"}
 
 # Daily history (written by collect_daily_snapshot.py at the end of each UTC day).
 # - Local files:  data/metric_pools_daily.csv  and  data/metric_quotes_daily.csv
@@ -340,6 +347,26 @@ def load_quotes(pools_df):
     return mc.fetch_quotes(pools_df, QUOTE_TOP_PER_CHAIN)
 
 
+@st.cache_data(ttl=600, show_spinner="Fetching daily series from the Metric API...")
+def load_series() -> pd.DataFrame:
+    """Daily per-chain series from /stats/series: one row per (chain, day). Raises on network / format errors."""
+    r = requests.get(SERIES_URL, params=SERIES_PARAMS, timeout=30, headers={"User-Agent": "metric-dashboard"})
+    r.raise_for_status()
+    js = r.json()
+    rows = []
+    for cid, pts in (js.get("chains") or {}).items():
+        for pt in pts or []:
+            rows.append({"chain_id": str(cid), "ts": pt.get("ts"), "tvl": pt.get("tvlFiat"),
+                         "volume": pt.get("volumeFiat"), "swaps": pt.get("swaps"),
+                         "pnl": pt.get("tradingPnlFiat"), "markout": pt.get("markoutFiat")})
+    df = pd.DataFrame(rows, columns=["chain_id", "ts", "tvl", "volume", "swaps", "pnl", "markout"])
+    for c in ("ts", "tvl", "volume", "swaps", "pnl", "markout"):
+        df[c] = pd.to_numeric(df[c], errors="coerce")
+    df = df.dropna(subset=["ts"])
+    df["day"] = pd.to_datetime(df["ts"], unit="s", utc=True).dt.strftime("%Y-%m-%d")
+    return df.sort_values(["day", "chain_id"]).reset_index(drop=True)
+
+
 chains, p_all, delisted_all, api_errors = load_pools()
 for e in api_errors:
     st.warning(f"Could not load pools for {e}")
@@ -483,6 +510,31 @@ chain_agg = (p.groupby("chain").agg(pools=("pool", "count"), tvl=("tvl", "sum"),
 chain_order = chain_agg["chain"].tolist()
 CHAIN_COLORS = {c: PALETTE[i % len(PALETTE)] for i, c in enumerate(chain_order)}
 
+# ── Daily series from the Metric API (market-wide and per chain) ──
+def _cid(x):
+    try:
+        return str(int(float(x)))
+    except (TypeError, ValueError):
+        return str(x)
+
+
+series_err = None
+try:
+    api_raw = load_series()
+except Exception as e:                      # network / JSON problems must not break the whole dashboard
+    api_raw, series_err = pd.DataFrame(), str(e)
+
+if not api_raw.empty:
+    _id_name = {_cid(a): b for a, b in p_all[["chain_id", "chain"]].dropna().drop_duplicates().itertuples(index=False)}
+    api_raw["chain"] = api_raw["chain_id"].map(lambda c: _id_name.get(_cid(c)) or FALLBACK_CHAIN_NAMES.get(_cid(c)) or f"Chain {c}")
+    api_sel = api_raw[api_raw["chain"].isin(sel_chains)].copy()           # respects the Chains filter
+    api_order = chain_order + [c for c in sorted(api_sel["chain"].unique()) if c not in chain_order]
+    api_daily = (api_sel.groupby("day", as_index=False)[["tvl", "volume", "swaps", "pnl", "markout"]].sum()
+                 .sort_values("day").reset_index(drop=True))
+else:
+    api_sel, api_order, api_daily = pd.DataFrame(), chain_order, pd.DataFrame()
+api_ok = not api_daily.empty
+
 # ─────────────────────────────── KPIs ─────────────────────────────────
 CARD_COLOR = THEME          # KPI theme colour
 NEUTRAL_SUB = "#0b5d73"     # dark teal for labels / footnotes (readable on the light cyan card)
@@ -584,6 +636,38 @@ st.divider()
 
 # ════════════════════════════ Overview ═══════════════════════════════
 section_header("Market Overview")
+if series_err:
+    st.warning(f"Could not load the daily series from the Metric API: {series_err}")
+elif not api_ok:
+    st.info("The Metric API returned no daily series for the selected chains.")
+else:
+    st.caption("Market-wide and by-chain daily charts use the Metric /stats/series API (full history). "
+               "They follow the Chains filter; the Pool tier and Min TVL filters apply to pool-level charts only.")
+    c1, c2 = st.columns(2)
+    with c1:
+        fig = go.Figure(go.Scatter(x=api_daily["day"], y=api_daily["tvl"], mode="lines", fill="tozeroy", name="TVL",
+                                   line=dict(color=THEME_EDGE, width=2), fillcolor="rgba(132,224,247,0.55)"))
+        fig.update_layout(title="TVL Over Time", height=430, showlegend=False,
+                          xaxis=dict(type="category", title=None), yaxis=dict(title="TVL (USD)"))
+        show(fig)
+    with c2:
+        bar_with_cumulative(api_daily, "volume", "Trading Volume Over Time", "Volume", "Total Volume",
+                            "Volume (USD, daily)", "Total Volume (USD, cumulative)")
+    c1, c2 = st.columns(2)
+    with c1:
+        bar_with_cumulative(api_daily, "swaps", "Number of Swaps Over Time", "Swaps", "Total Swaps",
+                            "Swaps (daily)", "Total Swaps (cumulative)")
+    with c2:
+        fig = go.Figure()
+        fig.add_trace(go.Scatter(x=api_daily["day"], y=api_daily["markout"], name="Markout", mode="lines+markers",
+                                 line=dict(color=THEME_EDGE, width=2.5), marker=dict(size=5)))
+        fig.add_trace(go.Scatter(x=api_daily["day"], y=api_daily["pnl"], name="Trading P&L", mode="lines+markers",
+                                 line=dict(color=PALETTE[2], width=2.5), marker=dict(size=5)))
+        fig.update_layout(title="Markout and Trading P&L Over Time", height=430,
+                          xaxis=dict(type="category", title=None), yaxis=dict(title="USD (markout at 5m horizon)"))
+        show(fig)
+
+section_header("Market by Chain")
 c1, c2 = st.columns([3, 2])
 with c1:
     hbar_top(p, "tvl", "label", "Top Pools by TVL")
@@ -594,17 +678,28 @@ with c2:
     fig.update_layout(height=480, showlegend=False)
     show(fig)
 
+if api_ok:
+    c1, c2 = st.columns(2)
+    with c1:
+        stacked_over_time(api_sel, "chain", "Trading Volume by Chain Over Time", value="volume", order=api_order)
+    with c2:
+        stacked_over_time(api_sel, "chain", "Normalized Trading Volume by Chain Over Time", value="volume",
+                          normalized=True, order=api_order)
+    c1, c2 = st.columns(2)
+    with c1:
+        stacked_over_time(api_sel, "chain", "TVL by Chain Over Time", value="tvl", order=api_order, kind="area")
+    with c2:
+        stacked_over_time(api_sel, "chain", "Swaps by Chain Over Time", value="swaps", order=api_order, ytitle="Swaps")
+else:
+    st.info("By-chain daily charts need the Metric API series, which is unavailable right now.")
+
+# Fees are not part of the /stats/series API, so these two keep using the recorded daily snapshots.
 c1, c2 = st.columns(2)
 with c1:
-    stacked_over_time(hist_all, "chain", "Trading Volume by Chain Over Time", value="vol_24h", order=chain_order)
-with c2:
-    stacked_over_time(hist_all, "chain", "Normalized Trading Volume by Chain Over Time", value="vol_24h",
-                      normalized=True, order=chain_order)
-c1, c2 = st.columns(2)
-with c1:
-    stacked_over_time(hist_all, "chain", "TVL by Chain Over Time", value="tvl", order=chain_order, kind="area")
-with c2:
     stacked_over_time(hist_all, "chain", "Fees by Chain Over Time", value="fees_24h", order=chain_order)
+with c2:
+    stacked_over_time(hist_all, "chain", "Normalized Fees by Chain Over Time", value="fees_24h",
+                      normalized=True, order=chain_order)
 
 c1, c2 = st.columns(2)
 with c1:
@@ -628,12 +723,6 @@ with c1:
 with c2:
     t = daily.assign(turnover=np.where(daily["tvl"] > 0, daily["volume"] / daily["tvl"], np.nan))
     line_over_time(t, "turnover", "Capital Turnover Over Time (Volume ÷ TVL)", ytitle="x")
-
-c1, c2 = st.columns(2)
-with c1:
-    bar_with_cumulative(daily, "swaps", "Daily Swaps Over Time", "Swaps", "Total Swaps", "Swaps (daily)", "Total Swaps (cumulative)")
-with c2:
-    bar_with_cumulative(daily, "fees", "Total Daily Fees Over Time", "Fees", "Total Fees", "Fees (USD, daily)", "Total Fees (USD, cumulative)")
 
 WINDOW_COLS = {"24h": "vol_24h", "7d": "vol_7d", "30d": "vol_30d", "All time": "vol_all"}
 win = st.radio("Volume window", list(WINDOW_COLS), horizontal=True)
