@@ -257,10 +257,17 @@ def stacked_over_time(d, key, title, value="volume", normalized=False, order=Non
     if order:
         orders[key] = order
     if kind == "area":
-        fig = px.area(g, x="day", y=value, color=key, title=title, color_discrete_sequence=PALETTE, category_orders=orders)
+        # a chain with no row for a day (e.g. launched later) counts as 0 so stacked areas line up
+        grid = pd.MultiIndex.from_product([orders["day"], g[key].unique()], names=["day", key]).to_frame(index=False)
+        g = grid.merge(g, on=["day", key], how="left").fillna({value: 0})
+        fig = px.area(g, x="day", y=value, color=key, title=title, color_discrete_sequence=PALETTE, category_orders=orders,
+                      groupnorm="percent" if normalized else None)
         fig.update_traces(mode="lines+markers" if markers else "lines")     # markers keep a single recorded day visible
-        fig.update_layout(height=height, xaxis_title=None, xaxis_type="category", yaxis_title=ytitle,
+        fig.update_layout(height=height, xaxis_title=None, xaxis_type="category",
+                          yaxis_title="Share of daily total (%)" if normalized else ytitle,
                           legend=dict(orientation="h", y=-0.2, title=None))
+        if normalized:
+            fig.update_layout(yaxis_ticksuffix="%")
         show(fig)
         return
     fig = px.bar(g, x="day", y=value, color=key, title=title, color_discrete_sequence=PALETTE, category_orders=orders)
@@ -641,8 +648,6 @@ if series_err:
 elif not api_ok:
     st.info("The Metric API returned no daily series for the selected chains.")
 else:
-    st.caption("Market-wide and by-chain daily charts use the Metric /stats/series API (full history). "
-               "They follow the Chains filter; the Pool tier and Min TVL filters apply to pool-level charts only.")
     c1, c2 = st.columns(2)
     with c1:
         fig = go.Figure(go.Scatter(x=api_daily["day"], y=api_daily["tvl"], mode="lines", fill="tozeroy", name="TVL",
@@ -689,7 +694,14 @@ if api_ok:
     with c1:
         stacked_over_time(api_sel, "chain", "TVL by Chain Over Time", value="tvl", order=api_order, kind="area", markers=False)
     with c2:
+        stacked_over_time(api_sel, "chain", "Each Chain's Share of Total TVL Over Time", value="tvl", order=api_order,
+                          kind="area", normalized=True, markers=False)
+    c1, c2 = st.columns(2)
+    with c1:
         stacked_over_time(api_sel, "chain", "Swaps by Chain Over Time", value="swaps", order=api_order, ytitle="Swaps")
+    with c2:
+        stacked_over_time(api_sel, "chain", "Normalized Swaps by Chain Over Time", value="swaps",
+                          normalized=True, order=api_order)
 else:
     st.info("By-chain daily charts need the Metric API series, which is unavailable right now.")
 
@@ -701,7 +713,7 @@ with c2:
     stacked_over_time(hist_all, "chain", "Normalized Fees by Chain Over Time", value="fees_24h",
                       normalized=True, order=chain_order)
 
-c1, c2 = st.columns(2)
+c1, c2, c3 = st.columns(3)
 with c1:
     d = chain_agg.melt(id_vars="chain", value_vars=["volume", "vol_7d", "vol_30d"], var_name="window", value_name="usd")
     d["window"] = d["window"].map({"volume": "24h", "vol_7d": "7d", "vol_30d": "30d"})
@@ -713,6 +725,11 @@ with c2:
     sa = chain_agg.set_index("chain")["vol_all"]
     if (sa > 0).any():
         show(exploded_pie(sa, "All-Time Volume Share by Chain", CHAIN_COLORS, unit="Volume (USD)"))
+with c3:
+    if api_ok:
+        sw = api_sel.groupby("chain")["swaps"].sum().reindex(api_order).dropna()      # all history from the API
+        if (sw > 0).any():
+            show(exploded_pie(sw, "All-Time Swap Share by Chain", CHAIN_COLORS, unit="Swaps"))
 
 c1, c2 = st.columns(2)
 with c1:
